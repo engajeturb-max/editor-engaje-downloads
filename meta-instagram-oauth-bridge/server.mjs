@@ -2,7 +2,10 @@ import http from 'node:http';
 import { URL } from 'node:url';
 
 const port = Number(process.env.PORT || 10000);
-const localCallback = 'http://127.0.0.1:47321/auth/meta/callback';
+const localCallbacks = new Map([
+  ['/auth/meta/callback', 'http://127.0.0.1:47321/auth/meta/callback'],
+  ['/auth/facebook-pages/callback', 'http://127.0.0.1:47321/auth/facebook-pages/callback']
+]);
 const allowedParams = new Set(['code', 'state', 'error', 'error_reason', 'error_description']);
 
 function reply(res, status, body, contentType = 'text/plain; charset=utf-8') {
@@ -23,7 +26,8 @@ const server = http.createServer((req, res) => {
     return reply(res, 200, 'ok');
   }
 
-  if (req.method !== 'GET' || url.pathname !== '/auth/meta/callback') {
+  const localCallback = localCallbacks.get(url.pathname);
+  if (req.method !== 'GET' || !localCallback) {
     return reply(res, 404, 'Not found');
   }
 
