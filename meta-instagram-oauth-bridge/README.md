@@ -1,19 +1,26 @@
-# Meta Instagram OAuth callback bridge
+# Meta OAuth callback bridge
 
-This isolated service only receives Meta's short-lived OAuth `code` and `state`, then redirects the browser to the fixed local AgendoEngaje callback at `http://127.0.0.1:47321/auth/meta/callback`.
+The service handles the Meta OAuth return for the local Engaje Publisher. Instagram keeps its fixed localhost relay. Facebook Pages uses a server-side OAuth exchange so the Meta App Secret is never shipped in the desktop installer.
 
-- It does not exchange or persist access tokens.
-- The local app validates the OAuth state, exchanges the code, and stores the token in its encrypted local vault.
-- It has no configurable redirect target, so it cannot be used as an open redirect.
-- Application logs intentionally omit request URLs and query strings.
-- Render's own platform-level request logging/retention still needs to be considered; code and state pass through the HTTPS service briefly.
+## Facebook Pages flow
 
-Render settings for a separate service:
+1. Meta redirects the one-time authorization code and state to the fixed HTTPS callback.
+2. The bridge exchanges the code and long-lived user token with Meta, checks the exact three Page scopes, and lists only Pages the person authorized.
+3. Page tokens and their `appsecret_proof` values stay only in process memory for at most three minutes. The browser receives a random 256-bit one-time handoff ID and the OAuth state, never a token or code.
+4. The local desktop app verifies its pending OAuth state, redeems the handoff over HTTPS, and stores each Page token/proof encrypted in its own local vault.
+5. Facebook photos/videos upload directly from the desktop to Meta Graph; media never passes through this service.
 
+The handoff is single-use, bound to the OAuth state, expires after three minutes, and is erased from memory after redemption/expiry. The bridge does not intentionally persist or log OAuth codes or access tokens. Render may process operational metadata under its platform policies.
+
+## Render settings
+
+- Root: repository root
 - Runtime: Node
-- Build command: `npm --prefix meta-instagram-oauth-bridge install`
-- Start command: `npm --prefix meta-instagram-oauth-bridge start`
-- Health check path: `/healthz`
-- Environment: no secrets or tokens required
+- Build: `npm --prefix meta-instagram-oauth-bridge install`
+- Start: `npm --prefix meta-instagram-oauth-bridge start`
+- Health check: `/healthz`
+- Private environment variables: `META_APP_ID`, `META_APP_SECRET`; optional `META_GRAPH_VERSION` (defaults to `v26.0`). Never include the secret in the desktop app, a public repository file, screenshots, logs, or reviewer instructions.
 
-Do not point the existing licensing service at this project or merge it into that service.
+## Tests
+
+Run `npm --prefix meta-instagram-oauth-bridge test`. The tests mock Meta and cover token exchange, permission validation, state binding, one-time handoff and replay rejection.
