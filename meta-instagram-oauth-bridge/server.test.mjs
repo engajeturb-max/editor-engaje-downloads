@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import test from 'node:test';
+import { createBridgeServer } from './server.mjs';
+
+async function runServer(server, run) {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try { await run(`http://127.0.0.1:${port}`); }
+  finally { await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+}
+
+test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Page handoff', async () => {
+  const appId = '123456789012345';
+  const secret = 'test-secret-not-output';
+  const state = 'c'.repeat(48);
+  const expectedUserProof = crypto.createHmac('sha256', secret).update('long-user-token').digest('hex');
+  const expectedPageProof = crypto.createHmac('sha256', secret).update('page-token-123').digest('hex');
+  const seen = [];
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input));
+    seen.push({ url: new URL(url), options });
+    if (url.pathname.endsWith('/oauth/access_token') && options.method === 'POST') {
+      const body = new URLSearchParams(options.body);
+      assert.equal(body.get('client_id'), appId);
+      assert.equal(body.get('client_secret'), secret);
+      assert.equal(body.get('redirect_uri'), 'https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/facebook-pages/callback');
+      return Response.json({ access_token: 'short-user-token' });
+    }
+    if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long-user-token' });
+    if (url.pathname.endsWith('/me/permissions')) {
+      assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
+      return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].map((permission) => ({ permission, status: 'granted' })) });
+    }
+    if (url.pathname.endsWith('/me/accounts')) {
+      assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
+      return Response.json({ data: [{ id: '987654', name: 'Página teste', access_token: 'page-token-123', tasks: ['CREATE_CONTENT'], picture: { data: { url: 'https://cdn.example.test/page.png' } } }] });
+    }
+    throw new Error(`Unexpected Graph request ${url.pathname}`);
+  };
+  const server = createBridgeServer({ appId, appSecret: secret, fetchImpl });
+
+  await runServer(server, async (baseUrl) => {
+    const callback = await fetch(`${baseUrl}/auth/facebook-pages/callback?code=meta-one-time-code&state=${state}`, { redirect: 'manual' });
+    assert.equal(callback.status, 303);
+    const redirect = new URL(callback.headers.get('location'));
+    assert.equal(redirect.origin, 'http://127.0.0.1:47321');
+    assert.equal(redirect.pathname, '/auth/facebook-pages/callback');
+    assert.equal(redirect.searchParams.get('state'), state);
+    assert.match(redirect.searchParams.get('handoff_id'), /^[A-Za-z0-9_-]{43}$/u);
+    assert.equal(redirect.searchParams.has('code'), false);
+    assert.equal(redirect.searchParams.has('access_token'), false);
+
+    const redeemed = await fetch(`${baseUrl}/auth/facebook-pages/redeem`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ handoff_id: redirect.searchParams.get('handoff_id'), state })
+    });
+    assert.equal(redeemed.status, 200);
+    const data = await redeemed.json();
+    assert.equal(data.pages.length, 1);
+    assert.equal(data.pages[0].id, '987654');
+    assert.equal(data.pages[0].access_token, 'page-token-123');
+    assert.equal(data.pages[0].appsecret_proof, expectedPageProof);
+    assert.deepEqual(data.pages[0].tasks, ['CREATE_CONTENT']);
+
+    const replay = await fetch(`${baseUrl}/auth/facebook-pages/redeem`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ handoff_id: redirect.searchParams.get('handoff_id'), state })
+    });
+    assert.equal(replay.status, 410);
+  });
+
+  assert.equal(seen.length, 4);
+  assert.equal(JSON.stringify(seen.map(({ url }) => url.toString())).includes('meta-one-time-code'), false);
+});
+
+test('does not issue a handoff when one of the required Page permissions was not granted', async () => {
+  const state = 'd'.repeat(48);
+  let graphCalls = 0;
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input));
+    graphCalls += 1;
+    if (url.pathname.endsWith('/oauth/access_token') && options.method === 'POST') return Response.json({ access_token: 'short' });
+    if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long' });
+    return Response.json({ data: [{ permission: 'pages_show_list', status: 'granted' }] });
+  };
+  const server = createBridgeServer({ appId: '123456789', appSecret: 'secret', fetchImpl });
+  await runServer(server, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/auth/facebook-pages/callback?code=code&state=${state}`, { redirect: 'manual' });
+    const redirect = new URL(response.headers.get('location'));
+    assert.equal(response.status, 303);
+    assert.equal(redirect.searchParams.has('handoff_id'), false);
+    assert.match(redirect.searchParams.get('error'), /pages_read_engagement/u);
+    assert.equal(graphCalls, 3);
+  });
+});
+
+test('rejects malformed OAuth state before calling Meta', async () => {
+  let called = false;
+  const server = createBridgeServer({ appId: '123456789', appSecret: 'secret', fetchImpl: async () => { called = true; } });
+  await runServer(server, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/auth/facebook-pages/callback?code=code&state=bad`, { redirect: 'manual' });
+    assert.equal(response.status, 400);
+    assert.equal(called, false);
+  });
+});
+
