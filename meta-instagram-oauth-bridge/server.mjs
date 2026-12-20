@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const LOCAL_INSTAGRAM_CALLBACK = 'http://127.0.0.1:47321/auth/meta/callback';
 const LOCAL_FACEBOOK_CALLBACK = 'http://127.0.0.1:47321/auth/facebook-pages/callback';
-const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
+const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management'];
 const OPTIONAL_PAGE_SCOPES = ['read_insights'];
 const OAUTH_STATE = /^[a-f0-9]{48}$/u;
 const HANDOFF_ID = /^[A-Za-z0-9_-]{43}$/u;
@@ -198,7 +198,7 @@ export function createBridgeServer({
           picture_url: /^https:\/\//iu.test(String(page.picture?.data?.url || '')) ? String(page.picture.data.url) : null
         };
       }).filter(Boolean);
-      if (!pages.length) throw new Error('A Meta não listou Páginas acessíveis. No login, selecione as Páginas em “Editar configurações”, conceda pages_show_list, pages_read_engagement e pages_manage_posts, e confirme “Criar conteúdo” (CREATE_CONTENT). Para métricas, a autorização também precisa conceder read_insights e a Página precisa da tarefa “Analisar” (ANALYZE).');
+      if (!pages.length) throw new Error('A Meta não listou Páginas acessíveis. No login, selecione as Páginas em “Editar configurações”, conceda pages_show_list, pages_read_engagement, pages_manage_posts e business_management, e confirme que o perfil tem função no negócio associado. Para publicar, a Página precisa da tarefa “Criar conteúdo” (CREATE_CONTENT). Para métricas, a autorização também precisa conceder read_insights e a Página precisa da tarefa “Analisar” (ANALYZE).');
 
       const handoffId = crypto.randomBytes(32).toString('base64url');
       for (const [key, value] of pendingHandoffs) if (now() - value.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);

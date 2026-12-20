@@ -30,7 +30,7 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
     if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long-user-token' });
     if (url.pathname.endsWith('/me/permissions')) {
       assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
-      return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'read_insights'].map((permission) => ({ permission, status: 'granted' })) });
+      return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management', 'read_insights'].map((permission) => ({ permission, status: 'granted' })) });
     }
     if (url.pathname.endsWith('/me/accounts')) {
       assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
@@ -63,7 +63,7 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
     assert.equal(data.pages[0].access_token, 'page-token-123');
     assert.equal(data.pages[0].appsecret_proof, expectedPageProof);
     assert.deepEqual(data.pages[0].tasks, ['CREATE_CONTENT']);
-    assert.deepEqual(data.pages[0].granted_permissions, ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'read_insights']);
+    assert.deepEqual(data.pages[0].granted_permissions, ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management', 'read_insights']);
     assert.equal(data.pages[1].id, '987655');
     assert.equal(data.pages[1].name, 'Segunda Página teste');
     assert.equal(data.pages[1].access_token, 'page-token-456');
@@ -87,7 +87,7 @@ test('lists and returns every Page when optional read_insights was not granted',
     graphCalls += 1;
     if (url.pathname.endsWith('/oauth/access_token') && options.method === 'POST') return Response.json({ access_token: 'short' });
     if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long' });
-    if (url.pathname.endsWith('/me/permissions')) return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].map((permission) => ({ permission, status: 'granted' })) });
+    if (url.pathname.endsWith('/me/permissions')) return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management'].map((permission) => ({ permission, status: 'granted' })) });
     if (url.pathname.endsWith('/me/accounts')) return Response.json({ data: [{ id: '54321', name: 'Página para publicar', access_token: 'page-token', tasks: ['CREATE_CONTENT'] }] });
     throw new Error(`Unexpected Graph request ${url.pathname}`);
   };
@@ -106,7 +106,7 @@ test('lists and returns every Page when optional read_insights was not granted',
     const payload = await redeemed.json();
     assert.equal(payload.pages.length, 1);
     assert.equal(payload.pages[0].id, '54321');
-    assert.deepEqual(payload.pages[0].granted_permissions, ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts']);
+    assert.deepEqual(payload.pages[0].granted_permissions, ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management']);
     assert.equal(graphCalls, 4);
   });
 });
@@ -120,7 +120,8 @@ test('blocks the handoff when a required publishing permission was not granted',
     if (url.pathname.endsWith('/me/permissions')) return Response.json({ data: [
       { permission: 'pages_show_list', status: 'granted' },
       { permission: 'pages_read_engagement', status: 'granted' },
-      { permission: 'pages_manage_posts', status: 'declined' }
+      { permission: 'pages_manage_posts', status: 'declined' },
+      { permission: 'business_management', status: 'granted' }
     ] });
     throw new Error(`Unexpected Graph request ${url.pathname}`);
   };
@@ -132,6 +133,33 @@ test('blocks the handoff when a required publishing permission was not granted',
     assert.equal(redirect.searchParams.has('handoff_id'), false);
     assert.match(redirect.searchParams.get('error'), /pages_manage_posts/u);
   });
+});
+
+test('does not claim a complete Page list when business_management is missing', async () => {
+  const state = 'f'.repeat(48);
+  let pageListRequested = false;
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/oauth/access_token') && options.method === 'POST') return Response.json({ access_token: 'short' });
+    if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long' });
+    if (url.pathname.endsWith('/me/permissions')) return Response.json({ data: [
+      { permission: 'pages_show_list', status: 'granted' },
+      { permission: 'pages_read_engagement', status: 'granted' },
+      { permission: 'pages_manage_posts', status: 'granted' },
+      { permission: 'business_management', status: 'declined' }
+    ] });
+    if (url.pathname.endsWith('/me/accounts')) pageListRequested = true;
+    throw new Error(`Unexpected Graph request ${url.pathname}`);
+  };
+  const server = createBridgeServer({ appId: '123456789', appSecret: 'secret', fetchImpl });
+  await runServer(server, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/auth/facebook-pages/callback?code=code&state=${state}`, { redirect: 'manual' });
+    const redirect = new URL(response.headers.get('location'));
+    assert.equal(response.status, 303);
+    assert.equal(redirect.searchParams.has('handoff_id'), false);
+    assert.match(redirect.searchParams.get('error'), /business_management/u);
+  });
+  assert.equal(pageListRequested, false);
 });
 
 test('rejects malformed OAuth state before calling Meta', async () => {
