@@ -34,7 +34,8 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
     }
     if (url.pathname.endsWith('/me/accounts')) {
       assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
-      return Response.json({ data: [{ id: '987654', name: 'Página teste', access_token: 'page-token-123', tasks: ['CREATE_CONTENT'], picture: { data: { url: 'https://cdn.example.test/page.png' } } }] });
+      if (url.searchParams.get('after') === 'cursor-page-2') { return Response.json({ data: [{ id: '987655', name: 'Segunda Página teste', access_token: 'page-token-456', tasks: ['CREATE_CONTENT'] }] }); }
+      return Response.json({ data: [{ id: '987654', name: 'Página teste', access_token: 'page-token-123', tasks: ['CREATE_CONTENT'], picture: { data: { url: 'https://cdn.example.test/page.png' } } }], paging: { next: 'https://graph.facebook.com/v26.0/me/accounts?after=cursor-page-2', cursors: { after: 'cursor-page-2' } } });
     }
     throw new Error(`Unexpected Graph request ${url.pathname}`);
   };
@@ -57,11 +58,14 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
     });
     assert.equal(redeemed.status, 200);
     const data = await redeemed.json();
-    assert.equal(data.pages.length, 1);
+    assert.equal(data.pages.length, 2);
     assert.equal(data.pages[0].id, '987654');
     assert.equal(data.pages[0].access_token, 'page-token-123');
     assert.equal(data.pages[0].appsecret_proof, expectedPageProof);
     assert.deepEqual(data.pages[0].tasks, ['CREATE_CONTENT']);
+    assert.equal(data.pages[1].id, '987655');
+    assert.equal(data.pages[1].name, 'Segunda Página teste');
+    assert.equal(data.pages[1].access_token, 'page-token-456');
 
     const replay = await fetch(`${baseUrl}/auth/facebook-pages/redeem`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -70,7 +74,7 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
     assert.equal(replay.status, 410);
   });
 
-  assert.equal(seen.length, 4);
+  assert.equal(seen.length, 5);
   assert.equal(JSON.stringify(seen.map(({ url }) => url.toString())).includes('meta-one-time-code'), false);
 });
 

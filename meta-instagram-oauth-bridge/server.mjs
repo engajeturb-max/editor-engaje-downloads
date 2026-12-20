@@ -196,7 +196,7 @@ export function createBridgeServer({
           picture_url: /^https:\/\//iu.test(String(page.picture?.data?.url || '')) ? String(page.picture.data.url) : null
         };
       }).filter(Boolean);
-      if (!pages.length) throw new Error('A Meta não listou Páginas acessíveis. No login, selecione uma Página em “Editar configurações” e confirme seu acesso à tarefa “Criar conteúdo”.');
+      if (!pages.length) throw new Error('A Meta não listou Páginas acessíveis. No login, selecione as Páginas em “Editar configurações”, conceda as quatro permissões solicitadas e confirme “Criar conteúdo” (CREATE_CONTENT) para publicar e “Analisar” (ANALYZE) para métricas.');
 
       const handoffId = crypto.randomBytes(32).toString('base64url');
       for (const [key, value] of pendingHandoffs) if (now() - value.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
