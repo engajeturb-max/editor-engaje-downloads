@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const LOCAL_INSTAGRAM_CALLBACK = 'http://127.0.0.1:47321/auth/meta/callback';
 const LOCAL_FACEBOOK_CALLBACK = 'http://127.0.0.1:47321/auth/facebook-pages/callback';
-const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'read_insights'];
+const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
+const OPTIONAL_PAGE_SCOPES = ['read_insights'];
 const OAUTH_STATE = /^[a-f0-9]{48}$/u;
 const HANDOFF_ID = /^[A-Za-z0-9_-]{43}$/u;
 const HANDOFF_TTL_MS = 3 * 60_000;
@@ -193,10 +194,11 @@ export function createBridgeServer({
           access_token: pageToken,
           appsecret_proof: proofFor(pageToken, secret),
           tasks: Array.isArray(page.tasks) ? page.tasks.map((task) => String(task).trim().toUpperCase()).filter(Boolean) : [],
+          granted_permissions: [...REQUIRED_PAGE_SCOPES, ...OPTIONAL_PAGE_SCOPES].filter((scope) => granted.has(scope)),
           picture_url: /^https:\/\//iu.test(String(page.picture?.data?.url || '')) ? String(page.picture.data.url) : null
         };
       }).filter(Boolean);
-      if (!pages.length) throw new Error('A Meta não listou Páginas acessíveis. No login, selecione as Páginas em “Editar configurações”, conceda as quatro permissões solicitadas e confirme “Criar conteúdo” (CREATE_CONTENT) para publicar e “Analisar” (ANALYZE) para métricas.');
+      if (!pages.length) throw new Error('A Meta não listou Páginas acessíveis. No login, selecione as Páginas em “Editar configurações”, conceda pages_show_list, pages_read_engagement e pages_manage_posts, e confirme “Criar conteúdo” (CREATE_CONTENT). Para métricas, a autorização também precisa conceder read_insights e a Página precisa da tarefa “Analisar” (ANALYZE).');
 
       const handoffId = crypto.randomBytes(32).toString('base64url');
       for (const [key, value] of pendingHandoffs) if (now() - value.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
