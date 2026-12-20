@@ -30,7 +30,7 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
     if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long-user-token' });
     if (url.pathname.endsWith('/me/permissions')) {
       assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
-      return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].map((permission) => ({ permission, status: 'granted' })) });
+      return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'read_insights'].map((permission) => ({ permission, status: 'granted' })) });
     }
     if (url.pathname.endsWith('/me/accounts')) {
       assert.equal(url.searchParams.get('appsecret_proof'), expectedUserProof);
@@ -74,7 +74,7 @@ test('exchanges Facebook OAuth server-side and redeems a short-lived one-time Pa
   assert.equal(JSON.stringify(seen.map(({ url }) => url.toString())).includes('meta-one-time-code'), false);
 });
 
-test('does not issue a handoff when one of the required Page permissions was not granted', async () => {
+test('does not issue a handoff when read_insights was not granted', async () => {
   const state = 'd'.repeat(48);
   let graphCalls = 0;
   const fetchImpl = async (input, options = {}) => {
@@ -82,7 +82,7 @@ test('does not issue a handoff when one of the required Page permissions was not
     graphCalls += 1;
     if (url.pathname.endsWith('/oauth/access_token') && options.method === 'POST') return Response.json({ access_token: 'short' });
     if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'long' });
-    return Response.json({ data: [{ permission: 'pages_show_list', status: 'granted' }] });
+    return Response.json({ data: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].map((permission) => ({ permission, status: 'granted' })) });
   };
   const server = createBridgeServer({ appId: '123456789', appSecret: 'secret', fetchImpl });
   await runServer(server, async (baseUrl) => {
@@ -90,7 +90,7 @@ test('does not issue a handoff when one of the required Page permissions was not
     const redirect = new URL(response.headers.get('location'));
     assert.equal(response.status, 303);
     assert.equal(redirect.searchParams.has('handoff_id'), false);
-    assert.match(redirect.searchParams.get('error'), /pages_read_engagement/u);
+    assert.match(redirect.searchParams.get('error'), /read_insights/u);
     assert.equal(graphCalls, 3);
   });
 });

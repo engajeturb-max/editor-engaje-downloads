@@ -5,7 +5,7 @@ The service handles the Meta OAuth return for the local Engaje Publisher. Instag
 ## Facebook Pages flow
 
 1. Meta redirects the one-time authorization code and state to the fixed HTTPS callback.
-2. The bridge exchanges the code and long-lived user token with Meta, checks the exact three Page scopes, and lists only Pages the person authorized.
+2. The bridge exchanges the code and long-lived user token with Meta, checks the exact four Page scopes, and lists only Pages the person authorized.
 3. Page tokens and their `appsecret_proof` values stay only in process memory for at most three minutes. The browser receives a random 256-bit one-time handoff ID and the OAuth state, never a token or code.
 4. The local desktop app verifies its pending OAuth state, redeems the handoff over HTTPS, and stores each Page token/proof encrypted in its own local vault.
 5. Facebook photos/videos upload directly from the desktop to Meta Graph; media never passes through this service.

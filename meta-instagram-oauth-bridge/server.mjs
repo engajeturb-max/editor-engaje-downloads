@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const LOCAL_INSTAGRAM_CALLBACK = 'http://127.0.0.1:47321/auth/meta/callback';
 const LOCAL_FACEBOOK_CALLBACK = 'http://127.0.0.1:47321/auth/facebook-pages/callback';
-const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
+const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'read_insights'];
 const OAUTH_STATE = /^[a-f0-9]{48}$/u;
 const HANDOFF_ID = /^[A-Za-z0-9_-]{43}$/u;
 const HANDOFF_TTL_MS = 3 * 60_000;
