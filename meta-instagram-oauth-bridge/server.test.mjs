@@ -240,6 +240,25 @@ test('exchanges Threads OAuth server-side and redeems a short-lived one-time han
   assert.equal(JSON.stringify(seen.map(({ url }) => url.toString())).includes('threads-one-time-code'), false);
 });
 
+test('does not reflect the Threads app secret in an OAuth error redirect', async () => {
+  const appId = '1770521367367196';
+  const secret = 'do-not-reflect-this-secret';
+  const state = 'c'.repeat(48);
+  const server = createBridgeServer({
+    threadsAppId: appId,
+    threadsAppSecret: secret,
+    fetchImpl: async () => Response.json({ error_message: `Invalid client_secret: ${secret}` }, { status: 400 })
+  });
+  await runServer(server, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/auth/threads/callback?code=one-time-code&state=${state}`, { redirect: 'manual' });
+    assert.equal(response.status, 303);
+    const redirect = new URL(response.headers.get('location'));
+    assert.equal(redirect.pathname, '/auth/threads/callback');
+    assert.equal(redirect.searchParams.get('error'), 'A Meta rejeitou o segredo do app Threads. Atualize a credencial privada do app e tente novamente.');
+    assert.equal(redirect.toString().includes(secret), false);
+  });
+});
+
 test('reports Threads readiness only when its separate App ID and secret are configured', async () => {
   const missing = createBridgeServer({ appId: '', appSecret: '' });
   await runServer(missing, async (baseUrl) => {

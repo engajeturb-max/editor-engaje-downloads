@@ -139,6 +139,17 @@ function cleanProviderError(params) {
   return value.replace(/[\r\n<>]/gu, ' ').slice(0, 400);
 }
 
+function cleanThreadsProviderError(value) {
+  const message = String(value || 'Threads recusou a conexão.');
+  if (/invalid\s+client_secret/i.test(message)) {
+    return 'A Meta rejeitou o segredo do app Threads. Atualize a credencial privada do app e tente novamente.';
+  }
+  return message
+    .replace(/((?:client_secret|access_token|refresh_token|authorization_code|code)\s*[:=]\s*)[^\s&,]+/gi, '$1[redigido]')
+    .replace(/[\r\n<>]/gu, ' ')
+    .slice(0, 400);
+}
+
 export function createBridgeServer({
   appId,
   appSecret,
@@ -273,7 +284,7 @@ export function createBridgeServer({
         res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['handoff_id', handoffId]]) });
         return res.end();
       } catch (error) {
-        const safe = String(error?.message || 'Threads recusou a conexão.').replace(/[\r\n<>]/gu, ' ').slice(0, 400);
+        const safe = cleanThreadsProviderError(error?.message);
         res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', safe]]) });
         return res.end();
       }
