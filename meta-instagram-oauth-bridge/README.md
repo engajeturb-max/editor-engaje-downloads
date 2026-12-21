@@ -18,6 +18,12 @@ The service handles the Meta OAuth return for the local Engaje Publisher. Instag
 4. The local desktop app verifies its pending OAuth state, redeems the handoff over HTTPS, and stores the token encrypted in its local vault.
 5. The local app uses the official Threads API to create the media container and publish the selected video or image with its caption.
 
+## Threads lifecycle settings
+
+- OAuth redirect URI: `https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/threads/callback`
+- Deauthorize callback: `https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/threads/deauthorize` (accepts Meta form-encoded `signed_request` and verifies it with `THREADS_APP_SECRET`).
+- Data deletion instructions: `https://engaje-meta-instagram-oauth-bridge.onrender.com/threads/data-deletion`. This is an instructions page, not a server-side deletion callback: the Publisher stores its account profile and encrypted access token on the user's Windows computer, and the user removes it from the Threads account card in the app. This service does not hold a permanent copy of that account data.
+
 The handoff is single-use, bound to the OAuth state, expires after three minutes, and is erased from memory after redemption/expiry. The bridge does not intentionally persist or log OAuth codes or access tokens. Render may process operational metadata under its platform policies.
 
 ## Render settings
@@ -32,4 +38,4 @@ The handoff is single-use, bound to the OAuth state, expires after three minutes
 
 ## Tests
 
-Run `npm --prefix meta-instagram-oauth-bridge test`. The tests mock Meta and cover token exchange, permission validation, state binding, one-time handoff and replay rejection.
+Run `npm --prefix meta-instagram-oauth-bridge test`. The tests mock Meta and cover token exchange, permission validation, state binding, one-time handoff and replay rejection, plus signed Threads deauthorization and deletion-instructions routes.

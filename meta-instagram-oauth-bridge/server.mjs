@@ -42,6 +42,42 @@ async function readJson(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
 }
 
+async function readForm(req) {
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) throw new Error('Payload inválido.');
+    chunks.push(chunk);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+}
+
+function verifyMetaSignedRequest(value, appSecret) {
+  const signedRequest = String(value || '');
+  if (!appSecret || signedRequest.length > 12_000) return null;
+  const parts = signedRequest.split('.');
+  if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_-]+$/u.test(part))) return null;
+  const [encodedSignature, encodedPayload] = parts;
+  let signature;
+  let payload;
+  try {
+    signature = Buffer.from(encodedSignature, 'base64url');
+    payload = Buffer.from(encodedPayload, 'base64url');
+    if (!signature.length || !payload.length || payload.length > MAX_BODY_BYTES
+      || signature.toString('base64url') !== encodedSignature
+      || payload.toString('base64url') !== encodedPayload) return null;
+  } catch { return null; }
+  const expected = crypto.createHmac('sha256', appSecret).update(encodedPayload).digest();
+  if (signature.length !== expected.length || !crypto.timingSafeEqual(signature, expected)) return null;
+  let data;
+  try { data = JSON.parse(payload.toString('utf8')); } catch { return null; }
+  if (!data || typeof data !== 'object' || Array.isArray(data) || data.algorithm !== 'HMAC-SHA256') return null;
+  if (typeof data.user_id !== 'string' && typeof data.user_id !== 'number') return null;
+  if (!String(data.user_id).trim() || String(data.user_id).length > 128) return null;
+  return data;
+}
+
 function graphUrl(version, pathname, params) {
   const url = new URL(`https://graph.facebook.com/${version}${pathname}`);
   for (const [key, value] of Object.entries(params || {})) {
@@ -138,6 +174,23 @@ export function createBridgeServer({
 
     if (req.method === 'GET' && url.pathname === '/healthz/threads') {
       return json(res, threadsConfigured ? 200 : 503, { configured: threadsConfigured, app_id: threadsConfigured ? threadsIdentifier : null });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/threads/data-deletion') {
+      const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Excluir dados do Threads — Engaje Publisher</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:48px auto;padding:0 20px;color:#17131d}h1{line-height:1.2}a{color:#7027d9}</style><h1>Excluir dados do Threads</h1><p>O Engaje Publisher guarda o token de acesso e os dados de conexão do Threads de forma criptografada no computador em que o programa está instalado. O serviço de conexão não mantém uma cópia permanente do perfil nem do token.</p><ol><li>Abra o Engaje Publisher no computador onde a conta foi conectada.</li><li>Abra o <strong>Dashboard</strong> e localize o cartão da conta Threads.</li><li>Escolha <strong>Excluir conta</strong>. O Publisher remove a conta e o token local e cancela publicações ainda não enviadas.</li></ol><p>Se você não consegue acessar esse computador ou precisa de ajuda com a exclusão, escreva para <a href="mailto:engajeturb@gmail.com">engajeturb@gmail.com</a> e informe o nome de usuário do Threads. Não envie senha nem token.</p><p>A remoção da autorização na Meta revoga o acesso do aplicativo; a remoção do cartão no Publisher apaga a cópia criptografada guardada localmente.</p></html>`;
+      return reply(res, 200, html, 'text/html; charset=utf-8');
+    }
+
+    if (req.method === 'POST' && url.pathname === '/auth/threads/deauthorize') {
+      if (!threadsConfigured) return json(res, 503, { error: 'Threads lifecycle callbacks are not configured.' });
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return json(res, 415, { error: 'Invalid request format.' });
+      let form;
+      try { form = await readForm(req); } catch { return json(res, 400, { error: 'Invalid signed request.' }); }
+      const signed = verifyMetaSignedRequest(form.get('signed_request'), threadsSecret);
+      if (!signed) return json(res, 400, { error: 'Invalid signed request.' });
+      // Tokens and profile records are kept only in each user's encrypted local Publisher vault.
+      // Meta invalidates authorization on deauthorization; no platform user data is stored here.
+      return json(res, 200, { success: true });
     }
 
     if (req.method === 'GET' && url.pathname === '/auth/threads/callback') {

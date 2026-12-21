@@ -256,6 +256,42 @@ test('reports Threads readiness only when its separate App ID and secret are con
   });
 });
 
+test('serves Threads deletion instructions and validates Meta deauthorization signatures', async () => {
+  const appId = '1770521367367196';
+  const secret = 'threads-lifecycle-test-secret';
+  const server = createBridgeServer({ threadsAppId: appId, threadsAppSecret: secret });
+  await runServer(server, async (baseUrl) => {
+    const instructions = await fetch(`${baseUrl}/threads/data-deletion`);
+    assert.equal(instructions.status, 200);
+    assert.match(instructions.headers.get('content-type'), /text\/html/u);
+    const html = await instructions.text();
+    assert.match(html, /Excluir conta/u);
+    assert.match(html, /engajeturb@gmail\.com/u);
+    assert.match(html, /token local/u);
+
+    const payload = Buffer.from(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now() / 1000), user_id: 'threads-user-987' })).toString('base64url');
+    const signature = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+    const valid = await fetch(`${baseUrl}/auth/threads/deauthorize`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ signed_request: `${signature}.${payload}` })
+    });
+    assert.equal(valid.status, 200);
+    assert.deepEqual(await valid.json(), { success: true });
+
+    const invalid = await fetch(`${baseUrl}/auth/threads/deauthorize`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ signed_request: `invalid.${payload}` })
+    });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: 'Invalid signed request.' });
+
+    const wrongContentType = await fetch(`${baseUrl}/auth/threads/deauthorize`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+    });
+    assert.equal(wrongContentType.status, 415);
+  });
+});
+
 test('forwards Threads OAuth cancellation safely and rejects invalid state', async () => {
   const server = createBridgeServer({ threadsAppId: '', threadsAppSecret: '', fetchImpl: async () => { throw new Error('Threads cancellation must not call Graph.'); } });
   await runServer(server, async (baseUrl) => {
