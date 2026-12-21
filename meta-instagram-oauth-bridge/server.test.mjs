@@ -172,3 +172,34 @@ test('rejects malformed OAuth state before calling Meta', async () => {
   });
 });
 
+test('forwards a Threads OAuth success to the local callback without changing Instagram or Facebook callbacks', async () => {
+  const state = 'a'.repeat(48);
+  const server = createBridgeServer({ appId: '', appSecret: '', fetchImpl: async () => { throw new Error('Threads bridge must not exchange the code.'); } });
+  await runServer(server, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/auth/threads/callback?code=threads-one-time-code&state=${state}`, { redirect: 'manual' });
+    assert.equal(response.status, 303);
+    const redirect = new URL(response.headers.get('location'));
+    assert.equal(redirect.origin, 'http://127.0.0.1:47321');
+    assert.equal(redirect.pathname, '/auth/threads/callback');
+    assert.equal(redirect.searchParams.get('code'), 'threads-one-time-code');
+    assert.equal(redirect.searchParams.get('state'), state);
+    assert.equal(redirect.searchParams.has('access_token'), false);
+  });
+});
+
+test('forwards Threads OAuth errors safely and rejects invalid state', async () => {
+  const server = createBridgeServer({ appId: '', appSecret: '', fetchImpl: async () => { throw new Error('Threads bridge must not exchange the code.'); } });
+  await runServer(server, async (baseUrl) => {
+    const failed = await fetch(`${baseUrl}/auth/threads/callback?error=access_denied&error_description=User%20cancelled&state=${'b'.repeat(48)}`, { redirect: 'manual' });
+    assert.equal(failed.status, 303);
+    const redirect = new URL(failed.headers.get('location'));
+    assert.equal(redirect.pathname, '/auth/threads/callback');
+    assert.equal(redirect.searchParams.get('state'), 'b'.repeat(48));
+    assert.match(redirect.searchParams.get('error') || '', /User cancelled/u);
+    assert.equal(redirect.searchParams.has('code'), false);
+
+    const malformed = await fetch(`${baseUrl}/auth/threads/callback?code=code&state=bad`, { redirect: 'manual' });
+    assert.equal(malformed.status, 400);
+  });
+});
+

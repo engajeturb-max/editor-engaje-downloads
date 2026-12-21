@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const LOCAL_INSTAGRAM_CALLBACK = 'http://127.0.0.1:47321/auth/meta/callback';
 const LOCAL_FACEBOOK_CALLBACK = 'http://127.0.0.1:47321/auth/facebook-pages/callback';
+const LOCAL_THREADS_CALLBACK = 'http://127.0.0.1:47321/auth/threads/callback';
 const REQUIRED_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management'];
 const OPTIONAL_PAGE_SCOPES = ['read_insights'];
 const OAUTH_STATE = /^[a-f0-9]{48}$/u;
@@ -119,7 +120,9 @@ export function createBridgeServer({
   cleanupTimer.unref?.();
 
   function localRedirect(path, params) {
-    const target = new URL(path === 'instagram' ? LOCAL_INSTAGRAM_CALLBACK : LOCAL_FACEBOOK_CALLBACK);
+    const callback = path === 'instagram' ? LOCAL_INSTAGRAM_CALLBACK
+      : path === 'threads' ? LOCAL_THREADS_CALLBACK : LOCAL_FACEBOOK_CALLBACK;
+    const target = new URL(callback);
     for (const [key, value] of params) target.searchParams.set(key, value);
     return target.toString();
   }
@@ -127,6 +130,24 @@ export function createBridgeServer({
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'https://callback.invalid');
     if (req.method === 'GET' && url.pathname === '/healthz') return reply(res, 200, 'ok');
+
+    if (req.method === 'GET' && url.pathname === '/auth/threads/callback') {
+      if (url.search.length > 8192) return reply(res, 400, 'Invalid callback');
+      const params = new URLSearchParams();
+      for (const [key, value] of url.searchParams) {
+        if (!['code', 'state', 'error', 'error_reason', 'error_description', 'error_message'].includes(key) || params.has(key)) return reply(res, 400, 'Invalid callback');
+        params.set(key, value);
+      }
+      const state = params.get('state') || '';
+      const code = params.get('code') || '';
+      const hasError = ['error', 'error_reason', 'error_description', 'error_message'].some((key) => params.has(key));
+      if (!OAUTH_STATE.test(state) || (!code && !hasError) || code.length > 4096) return reply(res, 400, 'Invalid callback');
+      const forwarded = hasError
+        ? [['state', state], ['error', cleanProviderError(params)]]
+        : [['code', code], ['state', state]];
+      res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', forwarded) });
+      return res.end();
+    }
 
     if (req.method === 'POST' && url.pathname === '/auth/facebook-pages/redeem') {
       if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return json(res, 415, { error: 'Formato de confirmação inválido.' });
