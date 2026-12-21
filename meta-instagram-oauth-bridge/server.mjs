@@ -106,6 +106,8 @@ function cleanProviderError(params) {
 export function createBridgeServer({
   appId,
   appSecret,
+  threadsAppId,
+  threadsAppSecret,
   graphVersion = 'v26.0',
   fetchImpl = globalThis.fetch,
   now = Date.now
@@ -114,6 +116,9 @@ export function createBridgeServer({
   const version = String(graphVersion || 'v26.0').replace(/^\/+|\/+$/gu, '');
   const appIdentifier = String(appId || '').trim();
   const secret = String(appSecret || '').trim();
+  const threadsIdentifier = String(threadsAppId || '').trim();
+  const threadsSecret = String(threadsAppSecret || '').trim();
+  const threadsConfigured = /^\d{8,30}$/u.test(threadsIdentifier) && threadsSecret.length >= 10;
   const cleanupTimer = setInterval(() => {
     for (const [key, handoff] of pendingHandoffs) if (now() - handoff.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
   }, 30_000);
@@ -131,6 +136,10 @@ export function createBridgeServer({
     const url = new URL(req.url || '/', 'https://callback.invalid');
     if (req.method === 'GET' && url.pathname === '/healthz') return reply(res, 200, 'ok');
 
+    if (req.method === 'GET' && url.pathname === '/healthz/threads') {
+      return json(res, threadsConfigured ? 200 : 503, { configured: threadsConfigured, app_id: threadsConfigured ? threadsIdentifier : null });
+    }
+
     if (req.method === 'GET' && url.pathname === '/auth/threads/callback') {
       if (url.search.length > 8192) return reply(res, 400, 'Invalid callback');
       const params = new URLSearchParams();
@@ -142,11 +151,75 @@ export function createBridgeServer({
       const code = params.get('code') || '';
       const hasError = ['error', 'error_reason', 'error_description', 'error_message'].some((key) => params.has(key));
       if (!OAUTH_STATE.test(state) || (!code && !hasError) || code.length > 4096) return reply(res, 400, 'Invalid callback');
-      const forwarded = hasError
-        ? [['state', state], ['error', cleanProviderError(params)]]
-        : [['code', code], ['state', state]];
-      res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', forwarded) });
-      return res.end();
+      if (hasError) {
+        res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', cleanProviderError(params)]]) });
+        return res.end();
+      }
+      if (!threadsConfigured) {
+        res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', 'O serviço seguro do Threads ainda não foi configurado.']]) });
+        return res.end();
+      }
+      try {
+        const shortResponse = await fetchImpl('https://graph.threads.com/oauth/access_token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded', 'cache-control': 'no-cache' },
+          body: new URLSearchParams({
+            client_id: threadsIdentifier,
+            client_secret: threadsSecret,
+            grant_type: 'authorization_code',
+            redirect_uri: 'https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/threads/callback',
+            code
+          }),
+          signal: AbortSignal.timeout(25_000)
+        });
+        const shortToken = await shortResponse.json().catch(() => ({}));
+        if (!shortResponse.ok || !shortToken.access_token) throw new Error(shortToken.error_message || shortToken.error?.message || `Threads recusou a troca do código (${shortResponse.status}).`);
+
+        const longUrl = new URL('https://graph.threads.com/access_token');
+        longUrl.searchParams.set('grant_type', 'th_exchange_token');
+        longUrl.searchParams.set('client_secret', threadsSecret);
+        longUrl.searchParams.set('access_token', shortToken.access_token);
+        const longResponse = await fetchImpl(longUrl, { signal: AbortSignal.timeout(25_000), headers: { 'cache-control': 'no-cache' } });
+        const longToken = await longResponse.json().catch(() => ({}));
+        if (!longResponse.ok || !longToken.access_token) throw new Error(longToken.error_message || longToken.error?.message || `Threads não liberou token de longa duração (${longResponse.status}).`);
+
+        const profileUrl = new URL('https://graph.threads.com/v1.0/me');
+        profileUrl.searchParams.set('fields', 'id,username,threads_profile_picture_url');
+        profileUrl.searchParams.set('access_token', longToken.access_token);
+        const profileResponse = await fetchImpl(profileUrl, { signal: AbortSignal.timeout(25_000), headers: { 'cache-control': 'no-cache' } });
+        const profile = await profileResponse.json().catch(() => ({}));
+        if (!profileResponse.ok || !(profile.id || shortToken.user_id)) throw new Error(profile.error_message || profile.error?.message || `Threads não retornou o perfil (${profileResponse.status}).`);
+        const handoffId = crypto.randomBytes(32).toString('base64url');
+        for (const [key, value] of pendingHandoffs) if (now() - value.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
+        if (pendingHandoffs.size >= 1000) pendingHandoffs.delete(pendingHandoffs.keys().next().value);
+        pendingHandoffs.set(handoffId, {
+          state,
+          provider: 'threads',
+          accessToken: longToken.access_token,
+          expiresIn: Number(longToken.expires_in) || null,
+          profile: { ...profile, id: String(profile.id || shortToken.user_id) },
+          createdAt: now()
+        });
+        res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['handoff_id', handoffId]]) });
+        return res.end();
+      } catch (error) {
+        const safe = String(error?.message || 'Threads recusou a conexão.').replace(/[\r\n<>]/gu, ' ').slice(0, 400);
+        res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', safe]]) });
+        return res.end();
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/auth/threads/redeem') {
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return json(res, 415, { error: 'Formato de confirmação inválido.' });
+      let body;
+      try { body = await readJson(req); } catch { return json(res, 400, { error: 'Confirmação de conexão inválida.' }); }
+      const handoffId = String(body.handoff_id || '');
+      const state = String(body.state || '');
+      if (!HANDOFF_ID.test(handoffId) || !OAUTH_STATE.test(state)) return json(res, 400, { error: 'A confirmação temporária expirou ou é inválida. Conecte o Threads novamente.' });
+      const handoff = pendingHandoffs.get(handoffId);
+      pendingHandoffs.delete(handoffId);
+      if (!handoff || handoff.provider !== 'threads' || handoff.state !== state || now() - handoff.createdAt > HANDOFF_TTL_MS) return json(res, 410, { error: 'A confirmação temporária expirou ou já foi usada. Conecte o Threads novamente.' });
+      return json(res, 200, { profile: handoff.profile, access_token: handoff.accessToken, expires_in: handoff.expiresIn });
     }
 
     if (req.method === 'POST' && url.pathname === '/auth/facebook-pages/redeem') {
@@ -243,6 +316,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const server = createBridgeServer({
     appId: process.env.META_APP_ID,
     appSecret: process.env.META_APP_SECRET,
+    threadsAppId: process.env.THREADS_APP_ID,
+    threadsAppSecret: process.env.THREADS_APP_SECRET,
     graphVersion: process.env.META_GRAPH_VERSION || 'v26.0'
   });
   const port = Number(process.env.PORT || 10000);

@@ -172,23 +172,92 @@ test('rejects malformed OAuth state before calling Meta', async () => {
   });
 });
 
-test('forwards a Threads OAuth success to the local callback without changing Instagram or Facebook callbacks', async () => {
+test('exchanges Threads OAuth server-side and redeems a short-lived one-time handoff', async () => {
+  const appId = '1770521367367196';
+  const secret = 'threads-test-secret';
   const state = 'a'.repeat(48);
-  const server = createBridgeServer({ appId: '', appSecret: '', fetchImpl: async () => { throw new Error('Threads bridge must not exchange the code.'); } });
+  const seen = [];
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input));
+    seen.push({ url: new URL(url), options });
+    if (url.pathname === '/oauth/access_token' && options.method === 'POST') {
+      const body = new URLSearchParams(options.body);
+      assert.equal(body.get('client_id'), appId);
+      assert.equal(body.get('client_secret'), secret);
+      assert.equal(body.get('grant_type'), 'authorization_code');
+      assert.equal(body.get('redirect_uri'), 'https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/threads/callback');
+      assert.equal(body.get('code'), 'threads-one-time-code');
+      return Response.json({ access_token: 'short-threads-token', user_id: '424242' });
+    }
+    if (url.pathname === '/access_token') {
+      assert.equal(url.searchParams.get('client_secret'), secret);
+      assert.equal(url.searchParams.get('grant_type'), 'th_exchange_token');
+      assert.equal(url.searchParams.get('access_token'), 'short-threads-token');
+      return Response.json({ access_token: 'long-threads-token', expires_in: 5184000 });
+    }
+    if (url.pathname === '/v1.0/me') {
+      assert.equal(url.searchParams.get('access_token'), 'long-threads-token');
+      assert.equal(url.searchParams.get('fields'), 'id,username,threads_profile_picture_url');
+      return Response.json({ id: '424242', username: 'threads_test', name: 'Threads Test', threads_profile_picture_url: 'https://cdn.example.test/avatar.jpg' });
+    }
+    throw new Error(`Unexpected Threads request ${url.pathname}`);
+  };
+  const server = createBridgeServer({ threadsAppId: appId, threadsAppSecret: secret, fetchImpl });
   await runServer(server, async (baseUrl) => {
+    const health = await fetch(`${baseUrl}/healthz/threads`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { configured: true, app_id: appId });
+
     const response = await fetch(`${baseUrl}/auth/threads/callback?code=threads-one-time-code&state=${state}`, { redirect: 'manual' });
     assert.equal(response.status, 303);
     const redirect = new URL(response.headers.get('location'));
     assert.equal(redirect.origin, 'http://127.0.0.1:47321');
     assert.equal(redirect.pathname, '/auth/threads/callback');
-    assert.equal(redirect.searchParams.get('code'), 'threads-one-time-code');
     assert.equal(redirect.searchParams.get('state'), state);
+    const handoffId = redirect.searchParams.get('handoff_id');
+    assert.match(handoffId, /^[A-Za-z0-9_-]{43}$/u);
+    assert.equal(redirect.searchParams.has('code'), false);
     assert.equal(redirect.searchParams.has('access_token'), false);
+
+    const redeemed = await fetch(`${baseUrl}/auth/threads/redeem`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ handoff_id: handoffId, state })
+    });
+    assert.equal(redeemed.status, 200);
+    const payload = await redeemed.json();
+    assert.equal(payload.access_token, 'long-threads-token');
+    assert.equal(payload.expires_in, 5184000);
+    assert.equal(payload.profile.id, '424242');
+    assert.equal(payload.profile.username, 'threads_test');
+
+    const replay = await fetch(`${baseUrl}/auth/threads/redeem`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ handoff_id: handoffId, state })
+    });
+    assert.equal(replay.status, 410);
+  });
+  assert.equal(seen.length, 3);
+  assert.equal(JSON.stringify(seen.map(({ url }) => url.toString())).includes('threads-one-time-code'), false);
+});
+
+test('reports Threads readiness only when its separate App ID and secret are configured', async () => {
+  const missing = createBridgeServer({ appId: '', appSecret: '' });
+  await runServer(missing, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/healthz/threads`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { configured: false, app_id: null });
+  });
+
+  const configured = createBridgeServer({ threadsAppId: '1770521367367196', threadsAppSecret: 'threads-test-secret' });
+  await runServer(configured, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/healthz/threads`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { configured: true, app_id: '1770521367367196' });
   });
 });
 
-test('forwards Threads OAuth errors safely and rejects invalid state', async () => {
-  const server = createBridgeServer({ appId: '', appSecret: '', fetchImpl: async () => { throw new Error('Threads bridge must not exchange the code.'); } });
+test('forwards Threads OAuth cancellation safely and rejects invalid state', async () => {
+  const server = createBridgeServer({ threadsAppId: '', threadsAppSecret: '', fetchImpl: async () => { throw new Error('Threads cancellation must not call Graph.'); } });
   await runServer(server, async (baseUrl) => {
     const failed = await fetch(`${baseUrl}/auth/threads/callback?error=access_denied&error_description=User%20cancelled&state=${'b'.repeat(48)}`, { redirect: 'manual' });
     assert.equal(failed.status, 303);

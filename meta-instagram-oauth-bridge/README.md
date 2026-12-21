@@ -1,6 +1,6 @@
 # Meta OAuth callback bridge
 
-The service handles the Meta OAuth return for the local Engaje Publisher. Instagram keeps its fixed localhost relay. Facebook Pages uses a server-side OAuth exchange so the Meta App Secret is never shipped in the desktop installer.
+The service handles the Meta OAuth return for the local Engaje Publisher. Instagram keeps its fixed localhost relay. Facebook Pages and Threads exchange authorization codes server-side so app secrets are never shipped in the desktop installer.
 
 ## Facebook Pages flow
 
@@ -9,6 +9,14 @@ The service handles the Meta OAuth return for the local Engaje Publisher. Instag
 3. Page tokens and their `appsecret_proof` values stay only in process memory for at most three minutes. The browser receives a random 256-bit one-time handoff ID and the OAuth state, never a token or code.
 4. The local desktop app verifies its pending OAuth state, redeems the handoff over HTTPS, and stores each Page token/proof encrypted in its own local vault.
 5. Facebook photos/videos upload directly from the desktop to Meta Graph; media never passes through this service.
+
+## Threads flow
+
+1. Threads redirects the authorization code and state to the fixed HTTPS callback.
+2. The bridge exchanges the code for short-lived and then long-lived Threads tokens, reads the authorized Threads profile, and keeps the result in process memory for at most three minutes.
+3. The browser receives a random 256-bit one-time handoff ID and the OAuth state, never the code or access token.
+4. The local desktop app verifies its pending OAuth state, redeems the handoff over HTTPS, and stores the token encrypted in its local vault.
+5. The local app uses the official Threads API to create the media container and publish the selected video or image with its caption.
 
 The handoff is single-use, bound to the OAuth state, expires after three minutes, and is erased from memory after redemption/expiry. The bridge does not intentionally persist or log OAuth codes or access tokens. Render may process operational metadata under its platform policies.
 
@@ -19,7 +27,8 @@ The handoff is single-use, bound to the OAuth state, expires after three minutes
 - Build: `npm --prefix meta-instagram-oauth-bridge install`
 - Start: `npm --prefix meta-instagram-oauth-bridge start`
 - Health check: `/healthz`
-- Private environment variables: `META_APP_ID`, `META_APP_SECRET`; optional `META_GRAPH_VERSION` (defaults to `v26.0`). Never include the secret in the desktop app, a public repository file, screenshots, logs, or reviewer instructions.
+- Private environment variables: `META_APP_ID`, `META_APP_SECRET`, `THREADS_APP_ID`, and `THREADS_APP_SECRET`; optional `META_GRAPH_VERSION` (defaults to `v26.0`). The Threads credentials are separate from the Facebook app credentials. Never include any secret in the desktop app, a public repository file, screenshots, logs, or reviewer instructions.
+- `GET /healthz/threads` reports whether the Threads credentials exist without returning their values.
 
 ## Tests
 
