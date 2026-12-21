@@ -233,6 +233,15 @@ export function createBridgeServer({
       const hasError = ['error', 'error_reason', 'error_description', 'error_message'].some((key) => params.has(key));
       if (!OAUTH_STATE.test(state) || (!code && !hasError) || code.length > 4096) return reply(res, 400, 'Invalid callback');
       if (hasError) {
+        const providerDetails = {
+          error: cleanThreadsProviderError(params.get('error') || ''),
+          reason: cleanThreadsProviderError(params.get('error_reason') || ''),
+          description: cleanThreadsProviderError(params.get('error_description') || ''),
+          message: cleanThreadsProviderError(params.get('error_message') || ''),
+          hasCode: Boolean(code),
+          hasState: Boolean(state)
+        };
+        console.warn(`[threads-oauth] authorization_error ${JSON.stringify(providerDetails)}`);
         res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', cleanProviderError(params)]]) });
         return res.end();
       }
@@ -241,6 +250,7 @@ export function createBridgeServer({
         return res.end();
       }
       try {
+        console.info('[threads-oauth] authorization_code_received; exchanging_short_token');
         const shortResponse = await fetchImpl('https://graph.threads.com/oauth/access_token', {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded', 'cache-control': 'no-cache' },
@@ -254,7 +264,17 @@ export function createBridgeServer({
           signal: AbortSignal.timeout(25_000)
         });
         const shortToken = await shortResponse.json().catch(() => ({}));
-        if (!shortResponse.ok || !shortToken.access_token) throw new Error(shortToken.error_message || shortToken.error?.message || `Threads recusou a troca do código (${shortResponse.status}).`);
+        if (!shortResponse.ok || !shortToken.access_token) {
+          const message = shortToken.error_message || shortToken.error?.message || `Threads recusou a troca do código (${shortResponse.status}).`;
+          console.warn(`[threads-oauth] short_token_exchange_failed ${JSON.stringify({
+            status: shortResponse.status,
+            errorType: shortToken.error_type || shortToken.error?.type || '',
+            errorCode: shortToken.code || shortToken.error?.code || '',
+            message: cleanThreadsProviderError(message)
+          })}`);
+          throw new Error(message);
+        }
+        console.info('[threads-oauth] short_token_exchange_succeeded');
 
         const longUrl = new URL('https://graph.threads.com/access_token');
         longUrl.searchParams.set('grant_type', 'th_exchange_token');
