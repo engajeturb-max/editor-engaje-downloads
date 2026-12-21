@@ -160,6 +160,7 @@ export function createBridgeServer({
   now = Date.now
 }) {
   const pendingHandoffs = new Map();
+  const pendingThreadsCallbacks = new Map();
   const version = String(graphVersion || 'v26.0').replace(/^\/+|\/+$/gu, '');
   const appIdentifier = String(appId || '').trim();
   const secret = String(appSecret || '').trim();
@@ -168,6 +169,7 @@ export function createBridgeServer({
   const threadsConfigured = /^\d{8,30}$/u.test(threadsIdentifier) && threadsSecret.length >= 10;
   const cleanupTimer = setInterval(() => {
     for (const [key, handoff] of pendingHandoffs) if (now() - handoff.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
+    for (const [key, callback] of pendingThreadsCallbacks) if (now() - callback.createdAt > HANDOFF_TTL_MS) pendingThreadsCallbacks.delete(key);
   }, 30_000);
   cleanupTimer.unref?.();
 
@@ -249,65 +251,104 @@ export function createBridgeServer({
         res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', 'O serviço seguro do Threads ainda não foi configurado.']]) });
         return res.end();
       }
-      try {
-        console.info('[threads-oauth] authorization_code_received; exchanging_short_token');
-        const shortResponse = await fetchImpl('https://graph.threads.com/oauth/access_token', {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', 'cache-control': 'no-cache' },
-          body: new URLSearchParams({
-            client_id: threadsIdentifier,
-            client_secret: threadsSecret,
-            grant_type: 'authorization_code',
-            redirect_uri: 'https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/threads/callback',
-            code
-          }),
-          signal: AbortSignal.timeout(25_000)
-        });
-        const shortToken = await shortResponse.json().catch(() => ({}));
-        if (!shortResponse.ok || !shortToken.access_token) {
-          const message = shortToken.error_message || shortToken.error?.message || `Threads recusou a troca do código (${shortResponse.status}).`;
-          console.warn(`[threads-oauth] short_token_exchange_failed ${JSON.stringify({
-            status: shortResponse.status,
-            errorType: shortToken.error_type || shortToken.error?.type || '',
-            errorCode: shortToken.code || shortToken.error?.code || '',
-            message: cleanThreadsProviderError(message)
-          })}`);
-          throw new Error(message);
+      const codeDigest = crypto.createHash('sha256').update(code).digest('hex');
+      let callback = pendingThreadsCallbacks.get(state);
+      if (callback) {
+        if (callback.codeDigest !== codeDigest) {
+          const location = localRedirect('threads', [['state', state], ['error', 'O retorno do Threads não corresponde à autorização iniciada.']]);
+          res.writeHead(303, { ...secureHeaders(), location });
+          return res.end();
         }
-        console.info('[threads-oauth] short_token_exchange_succeeded');
+        console.info('[threads-oauth] duplicate_callback_reused');
+      } else {
+        if (pendingThreadsCallbacks.size >= 1000) pendingThreadsCallbacks.delete(pendingThreadsCallbacks.keys().next().value);
+        callback = { codeDigest, createdAt: now(), promise: null };
+        pendingThreadsCallbacks.set(state, callback);
+        callback.promise = (async () => {
+          let stage = 'short_token_exchange';
+          let failureDetails = {};
+          try {
+            console.info('[threads-oauth] authorization_code_received; exchanging_short_token');
+            const shortResponse = await fetchImpl('https://graph.threads.com/oauth/access_token', {
+              method: 'POST',
+              headers: { 'content-type': 'application/x-www-form-urlencoded', 'cache-control': 'no-cache' },
+              body: new URLSearchParams({
+                client_id: threadsIdentifier,
+                client_secret: threadsSecret,
+                grant_type: 'authorization_code',
+                redirect_uri: 'https://engaje-meta-instagram-oauth-bridge.onrender.com/auth/threads/callback',
+                code
+              }),
+              signal: AbortSignal.timeout(25_000)
+            });
+            const shortToken = await shortResponse.json().catch(() => ({}));
+            if (!shortResponse.ok || !shortToken.access_token) {
+              failureDetails = {
+                status: shortResponse.status,
+                errorType: shortToken.error_type || shortToken.error?.type || '',
+                errorCode: shortToken.code || shortToken.error?.code || ''
+              };
+              throw new Error(shortToken.error_message || shortToken.error?.message || `Threads recusou a troca do código (${shortResponse.status}).`);
+            }
+            console.info('[threads-oauth] short_token_exchange_succeeded');
 
-        const longUrl = new URL('https://graph.threads.com/access_token');
-        longUrl.searchParams.set('grant_type', 'th_exchange_token');
-        longUrl.searchParams.set('client_secret', threadsSecret);
-        longUrl.searchParams.set('access_token', shortToken.access_token);
-        const longResponse = await fetchImpl(longUrl, { signal: AbortSignal.timeout(25_000), headers: { 'cache-control': 'no-cache' } });
-        const longToken = await longResponse.json().catch(() => ({}));
-        if (!longResponse.ok || !longToken.access_token) throw new Error(longToken.error_message || longToken.error?.message || `Threads não liberou token de longa duração (${longResponse.status}).`);
+            stage = 'long_token_exchange';
+            const longUrl = new URL('https://graph.threads.com/access_token');
+            longUrl.searchParams.set('grant_type', 'th_exchange_token');
+            longUrl.searchParams.set('client_secret', threadsSecret);
+            longUrl.searchParams.set('access_token', shortToken.access_token);
+            const longResponse = await fetchImpl(longUrl, { signal: AbortSignal.timeout(25_000), headers: { 'cache-control': 'no-cache' } });
+            const longToken = await longResponse.json().catch(() => ({}));
+            if (!longResponse.ok || !longToken.access_token) {
+              failureDetails = {
+                status: longResponse.status,
+                errorType: longToken.error_type || longToken.error?.type || '',
+                errorCode: longToken.code || longToken.error?.code || ''
+              };
+              throw new Error(longToken.error_message || longToken.error?.message || `Threads não liberou token de longa duração (${longResponse.status}).`);
+            }
+            console.info('[threads-oauth] long_token_exchange_succeeded');
 
-        const profileUrl = new URL('https://graph.threads.com/v1.0/me');
-        profileUrl.searchParams.set('fields', 'id,username,threads_profile_picture_url');
-        profileUrl.searchParams.set('access_token', longToken.access_token);
-        const profileResponse = await fetchImpl(profileUrl, { signal: AbortSignal.timeout(25_000), headers: { 'cache-control': 'no-cache' } });
-        const profile = await profileResponse.json().catch(() => ({}));
-        if (!profileResponse.ok || !(profile.id || shortToken.user_id)) throw new Error(profile.error_message || profile.error?.message || `Threads não retornou o perfil (${profileResponse.status}).`);
-        const handoffId = crypto.randomBytes(32).toString('base64url');
-        for (const [key, value] of pendingHandoffs) if (now() - value.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
-        if (pendingHandoffs.size >= 1000) pendingHandoffs.delete(pendingHandoffs.keys().next().value);
-        pendingHandoffs.set(handoffId, {
-          state,
-          provider: 'threads',
-          accessToken: longToken.access_token,
-          expiresIn: Number(longToken.expires_in) || null,
-          profile: { ...profile, id: String(profile.id || shortToken.user_id) },
-          createdAt: now()
-        });
-        res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['handoff_id', handoffId]]) });
-        return res.end();
-      } catch (error) {
-        const safe = cleanThreadsProviderError(error?.message);
-        res.writeHead(303, { ...secureHeaders(), location: localRedirect('threads', [['state', state], ['error', safe]]) });
-        return res.end();
+            stage = 'profile_lookup';
+            const profileUrl = new URL('https://graph.threads.com/v1.0/me');
+            profileUrl.searchParams.set('fields', 'id,username,threads_profile_picture_url');
+            profileUrl.searchParams.set('access_token', longToken.access_token);
+            const profileResponse = await fetchImpl(profileUrl, { signal: AbortSignal.timeout(25_000), headers: { 'cache-control': 'no-cache' } });
+            const profile = await profileResponse.json().catch(() => ({}));
+            if (!profileResponse.ok || !(profile.id || shortToken.user_id)) {
+              failureDetails = {
+                status: profileResponse.status,
+                errorType: profile.error_type || profile.error?.type || '',
+                errorCode: profile.code || profile.error?.code || ''
+              };
+              throw new Error(profile.error_message || profile.error?.message || `Threads não retornou o perfil (${profileResponse.status}).`);
+            }
+            console.info('[threads-oauth] profile_lookup_succeeded');
+
+            stage = 'handoff_creation';
+            const handoffId = crypto.randomBytes(32).toString('base64url');
+            for (const [key, value] of pendingHandoffs) if (now() - value.createdAt > HANDOFF_TTL_MS) pendingHandoffs.delete(key);
+            if (pendingHandoffs.size >= 1000) pendingHandoffs.delete(pendingHandoffs.keys().next().value);
+            pendingHandoffs.set(handoffId, {
+              state,
+              provider: 'threads',
+              accessToken: longToken.access_token,
+              expiresIn: Number(longToken.expires_in) || null,
+              profile: { ...profile, id: String(profile.id || shortToken.user_id) },
+              createdAt: now()
+            });
+            console.info('[threads-oauth] handoff_created');
+            return localRedirect('threads', [['state', state], ['handoff_id', handoffId]]);
+          } catch (error) {
+            const safe = cleanThreadsProviderError(error?.message);
+            console.warn(`[threads-oauth] callback_failed ${JSON.stringify({ stage, ...failureDetails, message: safe })}`);
+            return localRedirect('threads', [['state', state], ['error', safe]]);
+          }
+        })();
       }
+      const location = await callback.promise;
+      res.writeHead(303, { ...secureHeaders(), location });
+      return res.end();
     }
 
     if (req.method === 'POST' && url.pathname === '/auth/threads/redeem') {

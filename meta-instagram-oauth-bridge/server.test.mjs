@@ -240,6 +240,43 @@ test('exchanges Threads OAuth server-side and redeems a short-lived one-time han
   assert.equal(JSON.stringify(seen.map(({ url }) => url.toString())).includes('threads-one-time-code'), false);
 });
 
+test('coalesces duplicate Threads callbacks so a one-time authorization code is exchanged once', async () => {
+  const state = '9'.repeat(48);
+  let shortExchangeCalls = 0;
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/oauth/access_token' && options.method === 'POST') {
+      shortExchangeCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return Response.json({ access_token: 'short-threads-token', user_id: '987654321' });
+    }
+    if (url.pathname === '/access_token') return Response.json({ access_token: 'long-threads-token', expires_in: 5184000 });
+    if (url.pathname === '/v1.0/me') return Response.json({ id: '987654321', username: 'threads_duplicate_test' });
+    throw new Error(`Unexpected Threads request ${url.pathname}`);
+  };
+  const server = createBridgeServer({ threadsAppId: '1770521367367196', threadsAppSecret: 'threads-test-secret', fetchImpl });
+  await runServer(server, async (baseUrl) => {
+    const callbackUrl = `${baseUrl}/auth/threads/callback?code=one-time-code&state=${state}`;
+    const responses = await Promise.all([
+      fetch(callbackUrl, { redirect: 'manual' }),
+      fetch(callbackUrl, { redirect: 'manual' })
+    ]);
+    assert.deepEqual(responses.map((response) => response.status), [303, 303]);
+    const locations = responses.map((response) => response.headers.get('location'));
+    assert.equal(locations[0], locations[1]);
+    assert.equal(shortExchangeCalls, 1);
+
+    const redirect = new URL(locations[0]);
+    assert.match(redirect.searchParams.get('handoff_id'), /^[A-Za-z0-9_-]{43}$/u);
+    const redeemed = await fetch(`${baseUrl}/auth/threads/redeem`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ handoff_id: redirect.searchParams.get('handoff_id'), state })
+    });
+    assert.equal(redeemed.status, 200);
+    assert.equal((await redeemed.json()).profile.username, 'threads_duplicate_test');
+  });
+});
+
 test('does not reflect the Threads app secret in an OAuth error redirect', async () => {
   const appId = '1770521367367196';
   const secret = 'do-not-reflect-this-secret';
