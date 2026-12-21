@@ -176,9 +176,26 @@ export function createBridgeServer({
       return json(res, threadsConfigured ? 200 : 503, { configured: threadsConfigured, app_id: threadsConfigured ? threadsIdentifier : null });
     }
 
-    if (req.method === 'GET' && url.pathname === '/threads/data-deletion') {
-      const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Excluir dados do Threads — Engaje Publisher</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:48px auto;padding:0 20px;color:#17131d}h1{line-height:1.2}a{color:#7027d9}</style><h1>Excluir dados do Threads</h1><p>O Engaje Publisher guarda o token de acesso e os dados de conexão do Threads de forma criptografada no computador em que o programa está instalado. O serviço de conexão não mantém uma cópia permanente do perfil nem do token.</p><ol><li>Abra o Engaje Publisher no computador onde a conta foi conectada.</li><li>Abra o <strong>Dashboard</strong> e localize o cartão da conta Threads.</li><li>Escolha <strong>Excluir conta</strong>. O Publisher remove a conta e o token local e cancela publicações ainda não enviadas.</li></ol><p>Se você não consegue acessar esse computador ou precisa de ajuda com a exclusão, escreva para <a href="mailto:engajeturb@gmail.com">engajeturb@gmail.com</a> e informe o nome de usuário do Threads. Não envie senha nem token.</p><p>A remoção da autorização na Meta revoga o acesso do aplicativo; a remoção do cartão no Publisher apaga a cópia criptografada guardada localmente.</p></html>`;
+    if (url.pathname === '/threads/data-deletion' && req.method === 'GET') {
+      const confirmationCode = url.searchParams.get('request') || '';
+      if (confirmationCode && !/^[a-f0-9]{24}$/u.test(confirmationCode)) return reply(res, 400, 'Código de confirmação inválido.');
+      const requestStatus = confirmationCode ? `<p><strong>Solicitação ${confirmationCode} recebida.</strong> O serviço não guarda uma cópia permanente do perfil ou do token. Para concluir a remoção da cópia criptografada local, siga os passos abaixo.</p>` : '';
+      const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Excluir dados do Threads — Engaje Publisher</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:48px auto;padding:0 20px;color:#17131d}h1{line-height:1.2}a{color:#7027d9}</style><h1>Excluir dados do Threads</h1>${requestStatus}<p>O Engaje Publisher guarda o token de acesso e os dados de conexão do Threads de forma criptografada no computador em que o programa está instalado. O serviço de conexão não mantém uma cópia permanente do perfil nem do token.</p><ol><li>Abra o Engaje Publisher no computador onde a conta foi conectada.</li><li>Abra o <strong>Dashboard</strong> e localize o cartão da conta Threads.</li><li>Escolha <strong>Excluir conta</strong>. O Publisher remove a conta e o token local e cancela publicações ainda não enviadas. O histórico local de publicações concluídas pode permanecer.</li></ol><p>Se você não consegue acessar esse computador ou precisa de ajuda com a exclusão, escreva para <a href="mailto:engajeturb@gmail.com">engajeturb@gmail.com</a> e informe o nome de usuário do Threads. Não envie senha nem token.</p><p>A remoção da autorização na Meta revoga o acesso do aplicativo; a remoção do cartão no Publisher apaga a cópia criptografada guardada localmente.</p></html>`;
       return reply(res, 200, html, 'text/html; charset=utf-8');
+    }
+
+    if (url.pathname === '/threads/data-deletion' && req.method === 'POST') {
+      if (!threadsConfigured) return json(res, 503, { error: 'Threads lifecycle callbacks are not configured.' });
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return json(res, 415, { error: 'Invalid request format.' });
+      let form;
+      try { form = await readForm(req); } catch { return json(res, 400, { error: 'Invalid signed request.' }); }
+      const signed = verifyMetaSignedRequest(form.get('signed_request'), threadsSecret);
+      if (!signed) return json(res, 400, { error: 'Invalid signed request.' });
+      const confirmationCode = crypto.randomBytes(12).toString('hex');
+      return json(res, 200, {
+        url: `https://engaje-meta-instagram-oauth-bridge.onrender.com/threads/data-deletion?request=${confirmationCode}`,
+        confirmation_code: confirmationCode
+      });
     }
 
     if (req.method === 'POST' && url.pathname === '/auth/threads/deauthorize') {

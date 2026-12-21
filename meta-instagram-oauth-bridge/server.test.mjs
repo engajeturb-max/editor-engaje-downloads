@@ -264,19 +264,33 @@ test('serves Threads deletion instructions and validates Meta deauthorization si
     const instructions = await fetch(`${baseUrl}/threads/data-deletion`);
     assert.equal(instructions.status, 200);
     assert.match(instructions.headers.get('content-type'), /text\/html/u);
-    const html = await instructions.text();
-    assert.match(html, /Excluir conta/u);
-    assert.match(html, /engajeturb@gmail\.com/u);
-    assert.match(html, /token local/u);
-
     const payload = Buffer.from(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now() / 1000), user_id: 'threads-user-987' })).toString('base64url');
     const signature = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+    const signedRequest = `${signature}.${payload}`;
     const valid = await fetch(`${baseUrl}/auth/threads/deauthorize`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ signed_request: `${signature}.${payload}` })
+      body: new URLSearchParams({ signed_request: signedRequest })
     });
     assert.equal(valid.status, 200);
     assert.deepEqual(await valid.json(), { success: true });
+
+    const deletion = await fetch(`${baseUrl}/threads/data-deletion`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ signed_request: signedRequest })
+    });
+    assert.equal(deletion.status, 200);
+    const deletionResult = await deletion.json();
+    assert.match(deletionResult.confirmation_code, /^[a-f0-9]{24}$/u);
+    assert.equal(deletionResult.url, `https://engaje-meta-instagram-oauth-bridge.onrender.com/threads/data-deletion?request=${deletionResult.confirmation_code}`);
+    assert.equal(JSON.stringify(deletionResult).includes('threads-user-987'), false);
+
+    const status = await fetch(`${baseUrl}/threads/data-deletion?request=${deletionResult.confirmation_code}`);
+    assert.equal(status.status, 200);
+    const html = await status.text();
+    assert.match(html, new RegExp(deletionResult.confirmation_code, 'u'));
+    assert.match(html, /Excluir conta/u);
+    assert.match(html, /engajeturb@gmail\.com/u);
+    assert.match(html, /histórico local de publicações concluídas pode permanecer/u);
 
     const invalid = await fetch(`${baseUrl}/auth/threads/deauthorize`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -284,6 +298,13 @@ test('serves Threads deletion instructions and validates Meta deauthorization si
     });
     assert.equal(invalid.status, 400);
     assert.deepEqual(await invalid.json(), { error: 'Invalid signed request.' });
+
+    const invalidDeletion = await fetch(`${baseUrl}/threads/data-deletion`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ signed_request: `invalid.${payload}` })
+    });
+    assert.equal(invalidDeletion.status, 400);
+    assert.deepEqual(await invalidDeletion.json(), { error: 'Invalid signed request.' });
 
     const wrongContentType = await fetch(`${baseUrl}/auth/threads/deauthorize`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
